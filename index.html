@@ -1,0 +1,187 @@
+<!doctype html>
+<html lang="ko" data-font="normal">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
+<!--
+  보안 정책(CSP): 이 앱은 사용 키를 기기에 저장하므로,
+  - 스크립트는 이 폴더의 파일만 실행하고
+  - 네트워크 호출은 Claude API 한 곳으로만 나가게 막아 둡니다.
+  외부 스크립트나 다른 서버 호출을 추가하려면 이 줄을 같이 고쳐야 합니다.
+-->
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data: blob:; connect-src 'self' https://api.anthropic.com; object-src 'none'; base-uri 'none'; form-action 'none'">
+<meta name="referrer" content="no-referrer">
+<title>우리집 AI</title>
+<meta name="description" content="가족끼리 쓰는 AI 채팅">
+<meta id="metaTheme" name="theme-color" content="#F2F4F1">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icons/icon-192.png" type="image/png">
+<link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="우리집 AI">
+<meta name="apple-mobile-web-app-status-bar-style" content="default">
+<meta name="format-detection" content="telephone=no">
+<link rel="stylesheet" href="app.css">
+</head>
+<body>
+
+<div id="shell" class="shell">
+
+  <!-- 왼쪽 서랍: 대화 목록 -->
+  <aside id="drawer" class="drawer" aria-label="대화 목록">
+    <div class="drawer-head">
+      <span class="brand">우리집 AI</span>
+      <button id="btnDrawerClose" class="icon-btn only-mobile" type="button" aria-label="목록 닫기" data-icon="close"></button>
+    </div>
+    <button id="btnNewSide" class="row-btn" type="button" data-icon="plus">새 대화</button>
+    <ul id="convList" class="conv-list"></ul>
+    <button id="btnSettings" class="row-btn drawer-foot" type="button" data-icon="sliders">설정</button>
+  </aside>
+  <div id="scrim" class="scrim"></div>
+
+  <!-- 채팅 화면 -->
+  <div id="app" class="app">
+    <header class="bar">
+      <button id="btnMenu" class="icon-btn only-mobile" type="button" aria-label="대화 목록 열기" data-icon="menu"></button>
+      <h1 id="title" class="bar-title">새 대화</h1>
+      <button id="btnNew" class="icon-btn" type="button" aria-label="새 대화" data-icon="plus"></button>
+    </header>
+
+    <div id="tip" class="tip" hidden>
+      <p>홈 화면에 추가하면 앱처럼 쓸 수 있어요.</p>
+      <button id="tipHow" class="link-btn" type="button">추가하는 방법</button>
+      <button id="tipClose" class="icon-btn small" type="button" aria-label="안내 닫기" data-icon="close"></button>
+    </div>
+
+    <main id="scroll" class="scroll">
+      <section id="empty" class="empty">
+        <p id="hello" class="hello"></p>
+        <h2 class="ask">무엇을 도와드릴까요?</h2>
+        <ul id="ideas" class="ideas"></ul>
+      </section>
+      <ol id="msgs" class="msgs" aria-live="polite"></ol>
+    </main>
+
+    <button id="btnDown" class="down" type="button" aria-label="맨 아래로" data-icon="down" hidden></button>
+
+    <footer class="composer">
+      <div id="attach" class="attach" hidden></div>
+      <div class="box">
+        <button id="btnAttach" class="icon-btn" type="button" aria-label="사진 첨부" data-icon="image"></button>
+        <textarea id="input" rows="1" placeholder="메시지 입력" aria-label="메시지" autocomplete="off" enterkeyhint="enter"></textarea>
+        <button id="btnSend" class="send" type="button" aria-label="보내기" disabled></button>
+      </div>
+      <input id="file" class="vh" type="file" accept="image/*" multiple tabindex="-1" aria-hidden="true">
+    </footer>
+  </div>
+
+  <!-- 첫 화면: 설치 안내 + 키 입력 -->
+  <section id="welcome" class="welcome" hidden>
+    <div class="welcome-in">
+      <img class="welcome-icon" src="icons/icon-192.png" alt="" width="72" height="72">
+      <h1 class="welcome-title">우리집 AI</h1>
+      <p class="welcome-lead">가족끼리 쓰는 AI 채팅이에요.</p>
+
+      <div id="wInApp" class="callout" hidden>
+        <p>지금은 메신저 안에서 열려 있어서 홈 화면에 추가할 수 없어요. 기본 브라우저에서 다시 열어 주세요.</p>
+        <button id="btnExternal" class="btn" type="button">기본 브라우저로 열기</button>
+      </div>
+
+      <div id="wInstall" class="step" hidden>
+        <h2>먼저 홈 화면에 추가하세요</h2>
+        <ol id="wInstallSteps" class="steps"></ol>
+        <button id="btnInstallNow" class="btn wide" type="button" hidden>앱 설치</button>
+        <p id="wInstallAfter" class="hint">추가한 뒤 홈 화면에서 '우리집 AI'를 열고 키를 입력하면 돼요.</p>
+      </div>
+      <button id="btnSkipInstall" class="link-btn skip" type="button" hidden>추가하지 않고 여기서 쓰기</button>
+
+      <div id="wKey" class="step">
+        <h2 id="wKeyTitle">받은 키를 붙여넣으세요</h2>
+        <div class="key-row">
+          <input id="keyInput" class="field mono" type="password" aria-labelledby="wKeyTitle" placeholder="sk-ant-…" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" data-1p-ignore data-lpignore="true">
+          <button id="btnPaste" class="btn ghost" type="button">붙여넣기</button>
+        </div>
+        <p id="keyErr" class="err-text" role="alert" hidden></p>
+        <button id="btnStart" class="btn wide" type="button">시작하기</button>
+        <button id="btnKeyCancel" class="link-btn center" type="button" hidden>취소</button>
+        <p class="hint">키와 대화 기록은 이 기기에만 저장돼요. 보낸 질문과 사진은 답변을 받기 위해 Anthropic의 AI로 전송돼요.</p>
+      </div>
+    </div>
+  </section>
+</div>
+
+<!-- 설정 -->
+<dialog id="dlgSettings" class="sheet" aria-labelledby="setTitle">
+  <div class="sheet-head">
+    <h2 id="setTitle">설정</h2>
+    <button class="icon-btn" type="button" aria-label="설정 닫기" data-icon="close" data-close></button>
+  </div>
+  <div class="sheet-body">
+    <section class="set">
+      <h3 id="lblModel">답변 방식</h3>
+      <div id="modelList" role="radiogroup" aria-labelledby="lblModel"></div>
+    </section>
+
+    <section class="set">
+      <h3 id="lblNick">호칭</h3>
+      <input id="nick" class="field" type="text" maxlength="20" placeholder="예: 민지" aria-labelledby="lblNick" autocomplete="off">
+      <p class="hint">AI가 부르는 이름이에요. 비워 둬도 돼요.</p>
+    </section>
+
+    <section class="set">
+      <h3 id="lblLook">화면</h3>
+      <div id="segTheme" class="seg" role="radiogroup" aria-label="화면 밝기">
+        <button type="button" role="radio" data-v="auto">자동</button>
+        <button type="button" role="radio" data-v="light">밝게</button>
+        <button type="button" role="radio" data-v="dark">어둡게</button>
+      </div>
+      <div id="segFont" class="seg" role="radiogroup" aria-label="글자 크기">
+        <button type="button" role="radio" data-v="normal">글자 보통</button>
+        <button type="button" role="radio" data-v="large">글자 크게</button>
+      </div>
+    </section>
+
+    <section class="set">
+      <h3>이번 달 사용량</h3>
+      <p id="usage" class="usage"></p>
+      <p class="hint">이 기기에서 쓴 양만 계산한 추정치예요.</p>
+    </section>
+
+    <section class="set">
+      <h3>사용 키</h3>
+      <p id="keyMask" class="mono key-mask"></p>
+      <button id="btnKeyChange" class="btn ghost" type="button">키 바꾸기</button>
+    </section>
+
+    <section class="set">
+      <h3>대화 기록</h3>
+      <button id="btnWipe" class="btn danger" type="button">모든 대화 지우기</button>
+    </section>
+
+    <section class="set last">
+      <button id="btnHow" class="btn ghost" type="button">홈 화면에 추가하는 방법</button>
+      <p id="ver" class="hint"></p>
+    </section>
+  </div>
+</dialog>
+
+<!-- 홈 화면 추가 방법 -->
+<dialog id="dlgInstall" class="sheet" aria-labelledby="insTitle">
+  <div class="sheet-head">
+    <h2 id="insTitle">홈 화면에 추가하기</h2>
+    <button class="icon-btn" type="button" aria-label="닫기" data-icon="close" data-close></button>
+  </div>
+  <div class="sheet-body">
+    <ol id="insSteps" class="steps"></ol>
+    <button id="btnInstallNow2" class="btn wide" type="button" hidden>앱 설치</button>
+  </div>
+</dialog>
+
+<div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
+
+<script src="vendor/purify.min.js"></script>
+<script src="vendor/marked.umd.js"></script>
+<script src="app.js"></script>
+</body>
+</html>
