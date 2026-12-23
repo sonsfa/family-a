@@ -5,7 +5,7 @@
    - Claude API 호출(다른 도메인)은 전혀 건드리지 않습니다. */
 'use strict';
 
-const CACHE = 'family-ai-shell-v1';
+const CACHE = 'family-ai-shell-v2';   // 파일 구성이 바뀌면 숫자를 올립니다
 const SHELL = [
   './',
   'index.html',

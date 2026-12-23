@@ -1,30 +1,53 @@
 /* ==========================================================
    우리집 AI — 서버 없이 동작하는 가족용 채팅 앱 (PWA)
-   - 이 기기에서 Claude API를 직접 호출합니다.
+   - 이 기기에서 Claude API와 ChatGPT(OpenAI) API를 직접 호출합니다.
    - 사용 키와 대화 기록은 이 기기(브라우저 저장소)에만 저장합니다.
    ========================================================== */
 'use strict';
 (() => {
 
   /* ===== 1. 설정값: 바꾸고 싶은 것은 대부분 여기 있습니다 ===== */
-  const APP_VERSION = '1.0.0';
-  const API_URL = 'https://api.anthropic.com/v1/messages';
-  const API_VERSION = '2026-10-21';     // anthropic-version 헤더
-  const MAX_TOKENS = 16000;             // 답변 한 번의 최대 길이(토큰). 쓴 만큼만 과금됩니다.
+  const APP_VERSION = '1.1.0';
   const HISTORY_LIMIT = 40;             // API로 보내는 최근 메시지 수 (긴 대화의 비용 관리)
   const HISTORY_STEP = 10;              // 오래된 메시지를 10개 단위로 잘라 캐시가 유지되게 함
   const IMAGE_MAX_EDGE = 1568;          // 사진 긴 변(px). 보내기 전에 이 크기로 줄입니다.
   const IMAGE_QUALITY = 0.85;
   const MAX_IMAGES = 4;                 // 메시지 한 번에 붙일 수 있는 사진 수
 
+  // AI 서비스 두 곳. 키는 서비스마다 따로 넣고, 키를 넣은 쪽의 답변 방식만 고를 수 있습니다.
+  const PROVIDERS = {
+    anthropic: {
+      name: 'Claude',
+      url: 'https://api.anthropic.com/v1/messages',
+      apiVersion: '2026-10-21',         // anthropic-version 헤더
+      keyField: 'apiKey',               // 기기에 저장되는 이름 (v1.0.0과 같게 유지)
+      keyHint: 'sk-ant-…',
+      maxTokens: 16000,                 // 답변 한 번의 최대 길이(토큰). 쓴 만큼만 과금됩니다.
+      checkModel: 'claude-haiku-5-5',   // 키 확인용: 가장 저렴한 모델로 아주 짧게 한 번 호출
+      defaultModel: 'claude-sonnet-5-6',
+    },
+    openai: {
+      name: 'ChatGPT',
+      url: 'https://api.openai.com/v1/responses',
+      keyField: 'openaiKey',
+      keyHint: 'sk-…',
+      maxTokens: 32000,                 // 생각(추론)에 쓰는 토큰도 여기에 포함되므로 넉넉하게
+      checkModel: 'gpt-6-luna',
+      defaultModel: 'gpt-6.2-sol',
+    },
+  };
+  const PROVIDER_ORDER = ['anthropic', 'openai'];   // 설정 화면에 보이는 순서
+
   // 답변 방식(모델). 가격은 100만 토큰당 달러이며 사용량 추정에만 씁니다.
+  // inPrice: 입력, readPrice: 캐시에서 읽은 입력, outPrice: 출력. 캐시에 쓰는 입력은 두 서비스 모두 입력의 1.25배.
   const MODELS = [
-    { id: 'claude-haiku-5-5',  name: '빠르게',   desc: '간단한 질문에 좋아요. 가장 저렴해요.',     inPrice: 0.10, outPrice: 0.50 },
-    { id: 'claude-sonnet-5-6', name: '균형 있게', desc: '대부분의 대화에 알맞아요.',               inPrice: 2,    outPrice: 10 },
-    { id: 'claude-opus-5-6',   name: '꼼꼼하게', desc: '어려운 문제에 써요. 비용이 가장 높아요.', inPrice: 4,    outPrice: 20 },
+    { id: 'claude-haiku-5-5',  provider: 'anthropic', name: '빠르게',   desc: '간단한 질문에 좋아요. 가장 저렴해요.',     inPrice: 0.10, readPrice: 0.01, outPrice: 0.50 },
+    { id: 'claude-sonnet-5-6', provider: 'anthropic', name: '균형 있게', desc: '대부분의 대화에 알맞아요.',               inPrice: 2,    readPrice: 0.10, outPrice: 10 },
+    { id: 'claude-opus-5-6',   provider: 'anthropic', name: '꼼꼼하게', desc: '어려운 문제에 써요. 비용이 가장 높아요.', inPrice: 4,    readPrice: 0.20, outPrice: 20 },
+    { id: 'gpt-6-luna',        provider: 'openai',    name: '빠르게',   desc: '간단한 질문에 좋아요. 가장 저렴해요.',     inPrice: 0.10, readPrice: 0.01, outPrice: 0.50 },
+    { id: 'gpt-6.2-sol',       provider: 'openai',    name: '균형 있게', desc: '대부분의 대화에 알맞아요.',               inPrice: 2,    readPrice: 0.10, outPrice: 10 },
+    { id: 'gpt-6.3-astra',     provider: 'openai',    name: '꼼꼼하게', desc: '어려운 문제에 써요. 비용이 가장 높아요.', inPrice: 8,    readPrice: 0.40, outPrice: 40 },
   ];
-  const DEFAULT_MODEL = 'claude-sonnet-5-6';
-  const KEY_CHECK_MODEL = 'claude-haiku-5-5';   // 키 확인용(가장 저렴한 모델로 한 번 호출)
 
   const IDEAS = [
     '오늘 저녁 메뉴 세 가지만 추천해 줘',
@@ -146,11 +169,27 @@
     set(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); return true; } catch { return false; } },
   };
   const settings = Object.assign(
-    { apiKey: '', model: DEFAULT_MODEL, nick: '', theme: 'auto', font: 'normal', tipHidden: false },
+    { apiKey: '', openaiKey: '', model: PROVIDERS.anthropic.defaultModel, nick: '', theme: 'auto', font: 'normal', tipHidden: false },
     store.get('fa.settings', {}),
   );
-  if (!MODELS.some((m) => m.id === settings.model)) settings.model = DEFAULT_MODEL;
   const saveSettings = () => store.set('fa.settings', settings);
+
+  const modelOf = (id) => MODELS.find((m) => m.id === id);
+  const keyOf = (p) => settings[PROVIDERS[p].keyField] || '';
+  const hasAnyKey = () => PROVIDER_ORDER.some((p) => keyOf(p));
+  const labelOf = (id) => { const m = modelOf(id); return m ? `${PROVIDERS[m.provider].name} ${m.name}` : ''; };
+
+  // 고른 답변 방식의 키가 없으면(또는 없어진 모델이면) 키가 있는 서비스의 기본 방식으로 바꿉니다.
+  function ensureModel() {
+    const cur = modelOf(settings.model);
+    if (cur && keyOf(cur.provider)) return;
+    const p = PROVIDER_ORDER.find((x) => keyOf(x));
+    if (p) settings.model = PROVIDERS[p].defaultModel;
+    else if (!cur) settings.model = PROVIDERS.anthropic.defaultModel;
+    else return;        // 키가 하나도 없으면 고른 방식을 그대로 둠
+    saveSettings();
+  }
+  ensureModel();
 
   // (2) 대화 기록: IndexedDB (사진이 들어가서 용량이 큼). 쓸 수 없으면 메모리에만 보관.
   const DB = (() => {
@@ -194,7 +233,7 @@
       id: conv.id, title: conv.title, createdAt: conv.createdAt, updatedAt: conv.updatedAt,
       messages: conv.messages.map((m) => ({
         id: m.id, role: m.role, text: m.text || '', images: m.images || [], ts: m.ts,
-        stopped: !!m.stopped, stopReason: m.stopReason || null, error: m.error || null,
+        stopped: !!m.stopped, stopReason: m.stopReason || null, error: m.error || null, model: m.model || null,
       })),
     };
     DB.put(copy).catch(() => {
@@ -202,20 +241,24 @@
     });
   }
 
-  // (3) 이번 달 사용량(추정)
+  // (3) 이번 달 사용량(추정). 서비스별로 따로 셉니다.
   const monthKey = () => { const d = new Date(); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`; };
+  function readUsage() {
+    const cur = store.get('fa.usage', {})[monthKey()] || {};
+    if (typeof cur.usd === 'number') return { anthropic: { usd: cur.usd, turns: cur.turns || 0 } };   // v1.0.0 형식
+    return cur;
+  }
+  // u: { fresh: 새 입력, write: 캐시에 쓴 입력, read: 캐시에서 읽은 입력, out: 출력 } (토큰 수)
   function recordUsage(modelId, u) {
-    const m = MODELS.find((x) => x.id === modelId);
+    const m = modelOf(modelId);
     if (!m || !u) return;
-    const usd = ((u.input_tokens || 0) * m.inPrice
-      + (u.cache_creation_input_tokens || 0) * m.inPrice * 1.25   // 캐시 쓰기
-      + (u.cache_read_input_tokens || 0) * m.inPrice * 0.1        // 캐시 읽기
-      + (u.output_tokens || 0) * m.outPrice) / 1e6;
-    const all = store.get('fa.usage', {});
-    const cur = all[monthKey()] || { usd: 0, turns: 0 };
+    const usd = (u.fresh * m.inPrice + u.write * m.inPrice * 1.25 + u.read * m.readPrice + u.out * m.outPrice) / 1e6;
+    const month = readUsage();
+    const cur = month[m.provider] || { usd: 0, turns: 0 };
     cur.usd += usd;
     cur.turns += 1;
-    store.set('fa.usage', { [monthKey()]: cur });   // 이번 달 것만 보관
+    month[m.provider] = cur;
+    store.set('fa.usage', { [monthKey()]: month });   // 이번 달 것만 보관
   }
 
   /* ===== 5. 마크다운 → 안전한 HTML ===== */
@@ -247,85 +290,251 @@
     });
   }
 
-  /* ===== 6. Claude API 호출 ===== */
+  /* ===== 6. AI 호출 (Claude, ChatGPT) ===== */
   class ApiError extends Error {
-    constructor(status, type, message) {
-      super(message || type || 'API error');
+    constructor(status, type, message, code, param) {
+      super(message || type || code || 'API error');
       this.status = status;
       this.type = type || '';
+      this.code = code || '';
+      this.param = param || '';
+      this.detail = message || '';
     }
   }
 
-  async function callApi({ model, system, messages, maxTokens, stream, signal, onEvent }) {
-    const body = { model, max_tokens: maxTokens || MAX_TOKENS, messages };
-    if (system) body.system = system;
-    if (stream) {
-      body.stream = true;
-      body.cache_control = { type: 'ephemeral' };   // 자동 프롬프트 캐싱: 이어지는 대화의 입력 비용을 줄임
-    }
-    const res = await fetch(API_URL, {
+  // 서비스마다 다른 인증 헤더. 키는 자기 서비스로만 보냅니다.
+  const AUTH = {
+    anthropic: (key) => ({
+      'x-api-key': key,
+      'anthropic-version': PROVIDERS.anthropic.apiVersion,
+      'anthropic-dangerous-direct-browser-access': 'true',   // 브라우저에서 직접 호출할 때 필요한 헤더
+    }),
+    openai: (key) => ({ authorization: `Bearer ${key}` }),
+  };
+
+  async function post(provider, key, body, signal) {
+    const res = await fetch(PROVIDERS[provider].url, {
       method: 'POST',
       signal,
-      headers: {
-        'content-type': 'application/json',
-        'x-api-key': settings.apiKey,
-        'anthropic-version': API_VERSION,
-        'anthropic-dangerous-direct-browser-access': 'true',   // 브라우저에서 직접 호출할 때 필요한 헤더
-      },
+      headers: { 'content-type': 'application/json', ...AUTH[provider](key) },
       body: JSON.stringify(body),
     });
     if (!res.ok) {
-      let type = '', message = '';
-      try { const j = await res.json(); type = j?.error?.type || ''; message = j?.error?.message || ''; } catch { /* 본문 없음 */ }
-      throw new ApiError(res.status, type, message);
+      let e = {};
+      try { e = (await res.json())?.error || {}; } catch { /* 본문 없음 */ }
+      throw new ApiError(res.status, e.type, e.message, e.code, e.param);
     }
-    if (!stream) return res.json();
+    return res;
+  }
 
-    // 스트리밍(SSE) 읽기: 빈 줄로 구분된 이벤트의 data: 줄을 JSON으로 해석
+  // 스트리밍(SSE) 읽기: 빈 줄로 구분된 이벤트의 data: 줄을 JSON으로 해석해 onEvent로 넘깁니다.
+  async function readSSE(res, onEvent) {
     const reader = res.body.getReader();
     const dec = new TextDecoder();
     let buf = '';
-    for (;;) {
-      const { value, done } = await reader.read();
-      if (done) break;
-      buf = (buf + dec.decode(value, { stream: true })).replace(/\r\n/g, '\n');
-      let cut;
-      while ((cut = buf.indexOf('\n\n')) >= 0) {
-        const chunk = buf.slice(0, cut);
-        buf = buf.slice(cut + 2);
-        const data = chunk.split('\n').filter((l) => l.startsWith('data:')).map((l) => l.slice(5).trimStart()).join('\n');
-        if (!data) continue;
-        let ev;
-        try { ev = JSON.parse(data); } catch { continue; }
-        if (ev.type === 'error') throw new ApiError(0, ev.error?.type, ev.error?.message);
-        onEvent(ev);
+    try {
+      for (;;) {
+        const { value, done } = await reader.read();
+        if (done) break;
+        buf = (buf + dec.decode(value, { stream: true })).replace(/\r\n/g, '\n');
+        let cut;
+        while ((cut = buf.indexOf('\n\n')) >= 0) {
+          const chunk = buf.slice(0, cut);
+          buf = buf.slice(cut + 2);
+          const data = chunk.split('\n').filter((l) => l.startsWith('data:')).map((l) => l.slice(5).trimStart()).join('\n');
+          if (!data) continue;
+          let ev;
+          try { ev = JSON.parse(data); } catch { continue; }
+          onEvent(ev);
+        }
+      }
+    } finally {
+      reader.cancel().catch(() => {});
+    }
+  }
+
+  // 아래 두 함수는 같은 약속을 따릅니다.
+  //   req: { key, model, system, turns, signal, onText(글 조각), onThinking(생각 중인지) }
+  //   out: { usage, stopReason } 을 채워 줍니다. 문제가 생기면 ApiError를 던집니다.
+
+  // --- Claude (Anthropic Messages API) ---
+  async function chatAnthropic(req, out) {
+    const res = await post('anthropic', req.key, {
+      model: req.model,
+      max_tokens: PROVIDERS.anthropic.maxTokens,
+      system: req.system,
+      messages: req.turns.map((t) => ({
+        role: t.role,
+        content: t.parts.map((p) => (p.kind === 'image'
+          ? { type: 'image', source: { type: 'base64', media_type: p.type, data: p.data } }
+          : { type: 'text', text: p.text })),
+      })),
+      stream: true,
+      cache_control: { type: 'ephemeral' },   // 자동 프롬프트 캐싱: 이어지는 대화의 입력 비용을 줄임
+    }, req.signal);
+
+    let raw = {};
+    let finished = false;
+    const usage = () => {
+      out.usage = {
+        fresh: raw.input_tokens || 0,
+        write: raw.cache_creation_input_tokens || 0,
+        read: raw.cache_read_input_tokens || 0,
+        out: raw.output_tokens || 0,
+      };
+    };
+    await readSSE(res, (ev) => {
+      switch (ev.type) {
+        case 'error':
+          throw new ApiError(0, ev.error?.type, ev.error?.message);
+        case 'message_start':
+          raw = { ...(ev.message?.usage || {}) };
+          usage();
+          break;
+        case 'content_block_start':
+          req.onThinking((ev.content_block?.type || '').includes('thinking'));
+          break;
+        case 'content_block_delta':
+          if (ev.delta?.type === 'text_delta') req.onText(ev.delta.text || '');
+          break;
+        case 'message_delta':
+          if (ev.delta?.stop_reason) { out.stopReason = ev.delta.stop_reason; finished = true; }
+          if (ev.usage) { raw = { ...raw, ...ev.usage }; usage(); }
+          break;
+        case 'message_stop':
+          finished = true;
+          break;
+        default:   // ping, content_block_stop, 새로 생긴 이벤트는 무시
+      }
+    });
+    if (!finished) throw new ApiError(0, 'stream_cut');
+  }
+
+  // --- ChatGPT (OpenAI Responses API) ---
+  async function chatOpenAI(req, out) {
+    const body = {
+      model: req.model,
+      instructions: req.system,
+      input: req.turns.map((t) => (t.role === 'assistant'
+        ? { role: 'assistant', content: t.parts.map((p) => p.text).join('\n\n') }
+        : {
+          role: 'user',
+          content: t.parts.map((p) => (p.kind === 'image'
+            ? { type: 'input_image', image_url: `data:${p.type};base64,${p.data}` }
+            : { type: 'input_text', text: p.text })),
+        })),
+      max_output_tokens: PROVIDERS.openai.maxTokens,
+      store: false,          // 대화 내용을 OpenAI 쪽에 보관하지 않음
+      stream: true,
+    };
+
+    let res;
+    try {
+      res = await post('openai', req.key, body, req.signal);
+    } catch (err) {
+      // 조직 인증 전에는 일부 모델의 실시간 표시(스트리밍)가 막혀 있습니다. 그때는 한 번에 받아서 보여 줍니다.
+      if (!(err instanceof ApiError) || err.status !== 400 || err.param !== 'stream') throw err;
+      const whole = await (await post('openai', req.key, { ...body, stream: false }, req.signal)).json();
+      finishOpenAI(whole, req, out, true);
+      return;
+    }
+
+    let finished = false;
+    await readSSE(res, (ev) => {
+      switch (ev.type) {
+        case 'error':
+          throw new ApiError(0, '', ev.message, ev.code, ev.param);
+        case 'response.output_item.added':
+          if (ev.item?.type === 'reasoning') req.onThinking(true);
+          break;
+        case 'response.output_text.delta':
+        case 'response.refusal.delta':
+          req.onText(ev.delta || '');
+          break;
+        case 'response.completed':
+        case 'response.incomplete':
+          finishOpenAI(ev.response, req, out, false);
+          finished = true;
+          break;
+        case 'response.failed':
+          finishOpenAI(ev.response, req, out, false);   // 여기서 오류를 던집니다
+          break;
+        default:   // 그 밖의 이벤트는 무시
+      }
+    });
+    if (!finished) throw new ApiError(0, 'stream_cut');
+  }
+
+  // 끝난 응답에서 사용량과 종료 이유를 읽습니다. showText가 참이면 본문도 화면에 내보냅니다.
+  function finishOpenAI(response, req, out, showText) {
+    const r = response || {};
+    const u = r.usage;
+    if (u) {
+      const read = u.input_tokens_details?.cached_tokens || 0;
+      const write = u.input_tokens_details?.cache_write_tokens || 0;
+      out.usage = { fresh: Math.max(0, (u.input_tokens || 0) - read - write), write, read, out: u.output_tokens || 0 };
+    }
+    if (r.status === 'failed') throw new ApiError(0, '', r.error?.message, r.error?.code);
+    if (showText) {
+      for (const item of r.output || []) {
+        if (item.type !== 'message') continue;
+        for (const part of item.content || []) req.onText(part.text || part.refusal || '');
       }
     }
-    return null;
+    const why = r.incomplete_details?.reason;
+    out.stopReason = r.status !== 'incomplete' ? 'end_turn'
+      : why === 'max_output_tokens' ? 'max_tokens'
+        : why === 'content_filter' ? 'refusal' : 'cut';
+  }
+
+  const CHAT = { anthropic: chatAnthropic, openai: chatOpenAI };
+
+  // 키 확인: 아주 짧게 한 번 호출해 봅니다. 문제가 있으면 ApiError를 던집니다.
+  async function checkKey(provider, key) {
+    const model = PROVIDERS[provider].checkModel;
+    const body = provider === 'anthropic'
+      ? { model, max_tokens: 8, messages: [{ role: 'user', content: '안녕' }] }
+      : { model, input: '안녕', max_output_tokens: 16, store: false };
+    await post(provider, key, body);
   }
 
   // 오류를 사용자가 이해할 말로 바꿉니다. (무슨 일인지 + 어떻게 하면 되는지)
-  function explainError(err) {
+  const CREDIT_CODES = ['credit_balance_exhausted', 'insufficient_quota', 'organization_spend_limit_exceeded',
+    'project_spend_limit_exceeded', 'api_key_spend_limit_exceeded', 'organization_usage_limit_exceeded'];
+
+  function explainError(err, provider) {
+    const pname = PROVIDERS[provider].name;
     if (!(err instanceof ApiError)) {
-      return { kind: 'net', title: '인터넷 연결을 확인해 주세요', detail: '연결이 끊겨 답변을 받지 못했어요.', raw: '' };
+      // 요청이 서버에 닿지 못한 경우 (오프라인이거나, 서비스 쪽에서 앱의 직접 연결을 받지 않는 경우)
+      return navigator.onLine === false
+        ? { kind: 'net', title: '인터넷 연결을 확인해 주세요', detail: '연결이 끊겨 답변을 받지 못했어요.', raw: '' }
+        : { kind: 'net', title: `${pname}에 연결하지 못했어요`, detail: '인터넷 연결을 확인하고 조금 뒤에 다시 시도해 주세요.', raw: '' };
     }
-    const s = err.status, t = err.type, raw = err.message || '', low = raw.toLowerCase();
+    const s = err.status, t = err.type, c = err.code, raw = err.detail, low = raw.toLowerCase();
     const out = (kind, title, detail) => ({ kind, title, detail, raw: raw ? `${s || ''} ${raw}`.trim() : '' });
+    const other = PROVIDER_ORDER.find((p) => p !== provider && keyOf(p));
+    const swap = other ? ` 설정에서 ${PROVIDERS[other].name}로 바꾸면 계속 쓸 수 있어요.` : '';
+
+    if (t === 'stream_cut') return out('net', '답변이 중간에 끊겼어요', '다시 시도해 주세요.');
+    if (low.includes('must be verified')) return out('verify', '조직 인증이 필요한 답변 방식이에요', '키를 준 사람에게 OpenAI 조직 인증을 부탁하거나, 설정에서 다른 답변 방식을 골라 주세요.');
     if (s === 401 && low.includes('cors')) return out('org', '이 키는 앱에서 바로 쓸 수 없게 막혀 있어요', '키를 준 사람에게 조직의 데이터 보존 설정을 확인해 달라고 하세요.');
-    if (s === 401 || t === 'authentication_error') return out('key', '키가 맞지 않아요', '키가 바뀌었거나 삭제됐을 수 있어요. 새 키를 받아 다시 입력해 주세요.');
-    if (s === 402 || t === 'billing_error' || low.includes('credit balance') || low.includes('usage limit') || low.includes('spend limit')) {
-      return out('credit', '이번 달 사용 한도를 다 썼어요', '키를 준 사람에게 알려 주세요.');
+    if (s === 401 || t === 'authentication_error' || c === 'invalid_api_key') return out('key', `${pname} 키가 맞지 않아요`, '키가 바뀌었거나 삭제됐을 수 있어요. 새 키를 받아 다시 입력해 주세요.');
+    if (s === 402 || t === 'billing_error' || t === 'insufficient_quota' || CREDIT_CODES.includes(c)
+      || low.includes('credit balance') || low.includes('usage limit') || low.includes('spend limit')) {
+      return out('credit', `${pname} 사용 한도를 다 썼어요`, `키를 준 사람에게 알려 주세요.${swap}`);
     }
-    if (s === 403 || t === 'permission_error') return out('key', '이 키로는 사용할 수 없어요', '키를 준 사람에게 키 권한을 확인해 달라고 하세요.');
-    if (s === 404 || t === 'not_found_error') return out('model', '선택한 답변 방식을 지금 쓸 수 없어요', '설정에서 다른 답변 방식을 골라 주세요.');
-    if (s === 413 || t === 'request_too_large') return out('size', '보낸 내용이 너무 커요', '사진 수를 줄이거나 새 대화에서 다시 보내 주세요.');
+    if (s === 403 && low.includes('country')) return out('region', '이 지역에서는 쓸 수 없어요', `${pname}가 지원하지 않는 지역의 인터넷으로 접속했어요.`);
+    if (s === 404 || t === 'not_found_error' || c === 'model_not_found') return out('model', '선택한 답변 방식을 지금 쓸 수 없어요', '설정에서 다른 답변 방식을 골라 주세요.');
+    if (s === 403 || t === 'permission_error') return out('key', `이 ${pname} 키로는 사용할 수 없어요`, '키를 준 사람에게 키 권한을 확인해 달라고 하세요.');
+    if (s === 413 || t === 'request_too_large' || c === 'context_length_exceeded') return out('size', '보낸 내용이 너무 커요', '사진 수를 줄이거나 새 대화에서 다시 보내 주세요.');
     if (s === 429 || t === 'rate_limit_error') return out('busy', '요청이 잠시 몰렸어요', '조금 뒤에 다시 시도해 주세요.');
     if (s === 400 || t === 'invalid_request_error') return out('bad', '요청을 처리하지 못했어요', '새 대화에서 다시 시도해 주세요.');
-    return out('busy', 'AI 서버가 혼잡해요', '조금 뒤에 다시 시도해 주세요.');
+    return out('busy', `${pname} 서버가 혼잡해요`, '조금 뒤에 다시 시도해 주세요.');
   }
 
-  // 화면의 대화 기록 → API 형식
-  function buildApiMessages(conv, upto) {
+  // 화면의 대화 기록 → 두 서비스에 공통인 형태 [{ role, parts: [{ kind: 'image' | 'text', ... }] }]
+  // 대화 도중에 서비스를 바꿔도, 앞선 대화가 그대로 새 서비스에 전달됩니다.
+  function buildTurns(conv, upto) {
     const end = conv.messages.indexOf(upto);
     let list = conv.messages.slice(0, end < 0 ? conv.messages.length : end)
       .filter((m) => (m.role === 'user' ? (m.text?.trim() || m.images?.length) : m.text?.trim()));
@@ -334,20 +543,20 @@
       list = list.slice(drop);
     }
     while (list.length && list[0].role !== 'user') list.shift();
-    const out = [];
+    const turns = [];
     for (const m of list) {
-      const blocks = [];
+      const parts = [];
       if (m.role === 'user') {
-        for (const im of m.images || []) blocks.push({ type: 'image', source: { type: 'base64', media_type: im.type, data: im.data } });
-        if (m.text?.trim()) blocks.push({ type: 'text', text: m.text });
+        for (const im of m.images || []) parts.push({ kind: 'image', type: im.type, data: im.data });
+        if (m.text?.trim()) parts.push({ kind: 'text', text: m.text });
       } else {
-        blocks.push({ type: 'text', text: m.text.trim() });
+        parts.push({ kind: 'text', text: m.text.trim() });
       }
-      const last = out[out.length - 1];
-      if (last && last.role === m.role) last.content.push(...blocks);   // 같은 쪽이 연달아 나오면 합침
-      else out.push({ role: m.role, content: blocks });
+      const last = turns[turns.length - 1];
+      if (last && last.role === m.role) last.parts.push(...parts);   // 같은 쪽이 연달아 나오면 합침
+      else turns.push({ role: m.role, parts });
     }
-    return out;
+    return turns;
   }
 
   /* ===== 7. 상태 ===== */
@@ -450,6 +659,7 @@
     else if (m.stopped) note(m.text ? '답변을 멈췄어요.' : '답변을 받지 못했어요.');
     else if (m.stopReason === 'max_tokens') note('답변이 길어서 여기서 끊겼어요.');
     else if (m.stopReason === 'refusal') note('이 요청에는 답변하지 않았어요.');
+    else if (m.stopReason === 'cut') note('답변이 여기서 끊겼어요.');
     else if (!m.text) note('답변이 비어 있어요.');
 
     const acts = h('div', { class: 'acts' });
@@ -459,7 +669,11 @@
       if (m.stopReason === 'max_tokens') act('down', '이어서 쓰기', () => send('이어서 계속 써 주세요.'));
       act('redo', '다시 생성', () => regenerate(m));
     }
-    if (acts.childNodes.length) li.append(acts);
+    if (acts.childNodes.length) {
+      const by = labelOf(m.model);   // 어느 서비스의 어떤 방식이 답했는지
+      if (by) acts.append(h('span', { class: 'by', text: by }));
+      li.append(acts);
+    }
   }
 
   function errorBox(m, isLast) {
@@ -470,8 +684,9 @@
     if (e.raw) box.append(h('p', { class: 'err-raw', text: e.raw }));
     const acts = h('div', { class: 'err-acts' });
     if (isLast && e.kind !== 'key' && e.kind !== 'org') acts.append(h('button', { class: 'btn', type: 'button', text: '다시 시도', onclick: () => regenerate(m) }));
-    if (e.kind === 'key') acts.append(h('button', { class: 'btn', type: 'button', text: '키 다시 입력', onclick: () => showWelcome(true) }));
-    if (e.kind === 'model') acts.append(h('button', { class: 'btn ghost', type: 'button', text: '설정 열기', onclick: openSettings }));
+    if (e.kind === 'key') acts.append(h('button', { class: 'btn', type: 'button', text: '키 다시 입력', onclick: () => showWelcome((modelOf(m.model) || modelOf(settings.model)).provider) }));
+    const canSwap = PROVIDER_ORDER.filter((p) => keyOf(p)).length > 1;
+    if (e.kind === 'model' || e.kind === 'verify' || (e.kind === 'credit' && canSwap)) acts.append(h('button', { class: 'btn ghost', type: 'button', text: '설정 열기', onclick: openSettings }));
     if (acts.childNodes.length) box.append(acts);
     return box;
   }
@@ -497,13 +712,21 @@
     return t.length > 28 ? t.slice(0, 28) + '…' : t;
   }
 
+  // 지금 고른 답변 방식에 쓸 키가 있는지 확인하고, 하나도 없으면 키 입력 화면을 엽니다.
+  function readyToAsk() {
+    ensureModel();
+    if (keyOf(modelOf(settings.model).provider)) return true;
+    showWelcome(null);
+    return false;
+  }
+
   async function send(preset) {
     if (state.stream) return;
     const input = $('input');
     const text = (preset != null ? preset : input.value).trim();
     const images = preset != null ? [] : state.pending;
     if (!text && !images.length) return;
-    if (!settings.apiKey) { showWelcome(false); return; }
+    if (!readyToAsk()) return;
 
     let conv = state.cur;
     if (!conv) {
@@ -535,59 +758,37 @@
   }
 
   function regenerate(m) {
-    if (state.stream || !state.cur) return;
+    if (state.stream || !state.cur || !readyToAsk()) return;
     run(state.cur, m);
   }
 
   async function run(conv, m) {
+    const model = modelOf(settings.model);    // 설정에서 고른 답변 방식
+    const provider = model.provider;
     const ctrl = new AbortController();
-    const model = settings.model;
-    let usage = null;
-    Object.assign(m, { text: '', pending: true, thinking: false, error: null, stopped: false, stopReason: null });
+    const out = { usage: null, stopReason: null };
+    Object.assign(m, { text: '', pending: true, thinking: false, error: null, stopped: false, stopReason: null, model: model.id });
     state.stream = { ctrl, conv, m };
     updateSend();
     paintMsg(m);
     persist(conv);
 
     try {
-      await callApi({
-        model,
+      await CHAT[provider]({
+        key: keyOf(provider),
+        model: model.id,
         system: buildSystem(),
-        messages: buildApiMessages(conv, m),
-        stream: true,
+        turns: buildTurns(conv, m),
         signal: ctrl.signal,
-        onEvent(ev) {
-          switch (ev.type) {
-            case 'message_start':
-              usage = { ...(ev.message?.usage || {}) };
-              break;
-            case 'content_block_start': {
-              const type = ev.content_block?.type || '';
-              m.thinking = type.includes('thinking');
-              schedulePaint(m);
-              break;
-            }
-            case 'content_block_delta':
-              if (ev.delta?.type === 'text_delta') {
-                m.text += ev.delta.text || '';
-                m.thinking = false;
-                schedulePaint(m);
-              }
-              break;
-            case 'message_delta':
-              if (ev.delta?.stop_reason) m.stopReason = ev.delta.stop_reason;
-              if (ev.usage) usage = { ...(usage || {}), ...ev.usage };
-              break;
-            default:   // ping, content_block_stop, message_stop, 새로 생긴 이벤트는 무시
-          }
-        },
-      });
-      if (!m.stopReason) m.stopReason = 'end_turn';
+        onText(delta) { m.text += delta; m.thinking = false; schedulePaint(m); },
+        onThinking(on) { m.thinking = on; schedulePaint(m); },
+      }, out);
+      m.stopReason = out.stopReason || 'end_turn';
     } catch (err) {
       if (err?.name === 'AbortError') m.stopped = true;
-      else m.error = explainError(err);
+      else m.error = explainError(err, provider);
     } finally {
-      if (usage) recordUsage(model, usage);
+      if (out.usage) recordUsage(model.id, out.usage);
       m.pending = false;
       m.thinking = false;
       state.stream = null;
@@ -765,23 +966,58 @@
     $('metaTheme').setAttribute('content', dark ? '#0F1613' : '#F2F4F1');
   }
 
+  const maskKey = (k) => `${k.slice(0, 10)}…${k.slice(-4)}`;
+
   function paintSettings() {
+    // 답변 방식: 서비스별로 묶어서 보여 줍니다. 키가 없는 서비스에는 '키 넣기' 버튼만 둡니다.
     const list = $('modelList');
     list.textContent = '';
-    for (const m of MODELS) {
-      list.append(h('button', {
-        class: 'choice', type: 'button', role: 'radio', 'aria-checked': String(m.id === settings.model),
-        onclick: () => { settings.model = m.id; saveSettings(); paintSettings(); },
-      }, h('span', { class: 'choice-dot' }), h('span', null, h('span', { class: 'choice-name', text: m.name }), h('span', { class: 'choice-desc', text: m.desc }))));
+    for (const p of PROVIDER_ORDER) {
+      const name = PROVIDERS[p].name;
+      const group = h('div', { class: 'group', role: 'group', 'aria-label': name }, h('p', { class: 'group-name', text: name }));
+      if (!keyOf(p)) {
+        group.append(h('button', { class: 'btn ghost wide', type: 'button', text: `${name} 키 넣기`, onclick: () => showWelcome(p, true) }));
+      } else {
+        for (const m of MODELS.filter((x) => x.provider === p)) {
+          group.append(h('button', {
+            class: 'choice', type: 'button', role: 'radio', 'aria-checked': String(m.id === settings.model),
+            onclick: () => { settings.model = m.id; saveSettings(); paintSettings(); },
+          }, h('span', { class: 'choice-dot' }), h('span', null, h('span', { class: 'choice-name', text: m.name }), h('span', { class: 'choice-desc', text: m.desc }))));
+        }
+      }
+      list.append(group);
     }
+
     for (const [id, key] of [['segTheme', 'theme'], ['segFont', 'font']]) {
       $(id).querySelectorAll('button').forEach((b) => b.setAttribute('aria-checked', String(b.dataset.v === settings[key])));
     }
     $('nick').value = settings.nick;
-    const u = store.get('fa.usage', {})[monthKey()];
-    $('usage').textContent = u && u.turns ? `약 ${u.usd.toFixed(2)}달러, 답변 ${u.turns}회` : '아직 사용 기록이 없어요';
-    const k = settings.apiKey;
-    $('keyMask').textContent = k ? `${k.slice(0, 10)}…${k.slice(-4)}` : '입력한 키가 없어요';
+
+    // 이번 달 사용량: 서비스별 한 줄
+    const usage = readUsage();
+    const box = $('usage');
+    box.textContent = '';
+    const used = PROVIDER_ORDER.filter((p) => usage[p] && usage[p].turns);
+    if (!used.length) box.append(h('p', { class: 'usage-row', text: '아직 사용 기록이 없어요' }));
+    for (const p of used) {
+      box.append(h('p', { class: 'usage-row' },
+        h('span', { class: 'usage-name', text: PROVIDERS[p].name }),
+        h('span', { class: 'usage-value', text: `약 ${usage[p].usd.toFixed(2)}달러, 답변 ${usage[p].turns}회` })));
+    }
+
+    // 사용 키: 서비스별로 넣기·바꾸기
+    const keys = $('keyList');
+    keys.textContent = '';
+    for (const p of PROVIDER_ORDER) {
+      const k = keyOf(p);
+      const name = PROVIDERS[p].name;
+      const verb = k ? '바꾸기' : '넣기';
+      keys.append(h('div', { class: 'key-item' },
+        h('div', { class: 'key-info' },
+          h('span', { class: 'key-name', text: name }),
+          h('span', { class: 'mono key-mask', text: k ? maskKey(k) : '키 없음' })),
+        h('button', { class: 'btn ghost', type: 'button', text: verb, 'aria-label': `${name} 키 ${verb}`, onclick: () => showWelcome(p, true) })));
+    }
     $('ver').textContent = `우리집 AI ${APP_VERSION}`;
   }
 
@@ -852,15 +1088,26 @@
   // 안내 띠는 대화를 시작하기 전(빈 화면)에만 보여 줍니다.
   function maybeTip() {
     const chatting = !!state.cur && state.cur.messages.length > 0;
-    $('tip').hidden = chatting || !settings.apiKey || !(env.mobile && !env.standalone && !settings.tipHidden && !env.inApp);
+    $('tip').hidden = chatting || !hasAnyKey() || !(env.mobile && !env.standalone && !settings.tipHidden && !env.inApp);
   }
 
-  /* ===== 15. 첫 화면: 키 입력 ===== */
+  /* ===== 15. 키 입력 화면 (처음 실행, 키 추가·교체) ===== */
   let skipInstall = false;
+  let backToSettings = false;   // 설정에서 왔으면, 끝난 뒤 설정으로 돌아갑니다
 
-  function showWelcome(changing) {
+  // 키 앞머리로 어느 서비스의 키인지 알아냅니다.
+  function detectProvider(key) {
+    if (key.startsWith('sk-ant-')) return 'anthropic';
+    if (key.startsWith('sk-')) return 'openai';
+    return null;
+  }
+
+  // target: 넣으려는 서비스('anthropic' | 'openai'). null이면 처음 실행.
+  function showWelcome(target, fromSettings) {
     if (layer) closeLayerNow();
     stopStream();
+    backToSettings = !!fromSettings;
+    const changing = !!target;
     const needInstall = env.mobile && !env.standalone && !env.inApp && !changing;
     // iPhone은 Safari와 홈 화면 앱의 저장소가 서로 달라서, 추가한 앱 안에서 키를 넣어야 한 번에 끝납니다.
     // 메신저 안 브라우저도 저장소가 따로라서 같은 이유로 키 입력을 뒤로 미룹니다.
@@ -870,9 +1117,12 @@
     $('wInstallAfter').hidden = !env.ios;
     $('btnSkipInstall').hidden = !keyLater;
     $('wKey').hidden = keyLater;
-    $('wKeyTitle').textContent = changing ? '새 키를 붙여넣으세요' : '받은 키를 붙여넣으세요';
-    $('btnKeyCancel').hidden = !changing || !settings.apiKey;
+    $('wKeyTitle').textContent = target ? `${PROVIDERS[target].name} 키를 붙여넣으세요` : '받은 키를 붙여넣으세요';
+    $('wKeyNote').hidden = changing;
+    $('keyInput').placeholder = target ? PROVIDERS[target].keyHint : 'sk-…';
     $('keyInput').value = '';
+    $('btnStart').textContent = changing ? '키 저장' : '시작하기';
+    $('btnKeyCancel').hidden = !changing || !hasAnyKey();
     showKeyErr('');
     paintInstall();
     $('welcome').hidden = false;
@@ -885,6 +1135,7 @@
     $('app').inert = false;
     $('drawer').inert = !env.wide.matches && !document.body.classList.contains('drawer-open');
     maybeTip();
+    if (backToSettings) { backToSettings = false; openSettings(); }
   }
 
   function showKeyErr(text) {
@@ -896,31 +1147,34 @@
   async function submitKey() {
     const key = $('keyInput').value.replace(/\s+/g, '');
     if (!key) { showKeyErr('키를 붙여넣어 주세요.'); return; }
+    const provider = detectProvider(key);
+    if (!provider) { showKeyErr('키는 sk-로 시작해요. 처음부터 끝까지 복사했는지 확인해 주세요.'); return; }
+    const name = PROVIDERS[provider].name;
+    const first = !hasAnyKey();
     const btn = $('btnStart');
-    const prev = settings.apiKey;
-    settings.apiKey = key;
+    const label = btn.textContent;
     btn.disabled = true;
-    btn.textContent = '키 확인 중';
+    btn.textContent = `${name} 키 확인 중`;
     showKeyErr('');
     let problem = null;
     try {
-      // 가장 저렴한 모델로 아주 짧게 한 번 호출해서 키가 맞는지 확인합니다.
-      await callApi({ model: KEY_CHECK_MODEL, messages: [{ role: 'user', content: '안녕' }], maxTokens: 8, stream: false });
+      await checkKey(provider, key);
     } catch (err) {
-      problem = explainError(err);
+      problem = explainError(err, provider);
     } finally {
       btn.disabled = false;
-      btn.textContent = '시작하기';
+      btn.textContent = label;
     }
-    if (problem && ['key', 'org', 'net'].includes(problem.kind)) {
-      settings.apiKey = prev;
+    if (problem && ['key', 'org', 'net', 'region'].includes(problem.kind)) {
       showKeyErr(`${problem.title}. ${problem.detail}`);
       return;
     }
+    settings[PROVIDERS[provider].keyField] = key;
+    ensureModel();      // 처음 넣은 키가 ChatGPT 키면 ChatGPT 답변 방식으로 맞춥니다
     saveSettings();
     hideWelcome();
-    if (problem) toast(problem.title);   // 한도 초과 등: 키는 맞으므로 저장은 함
-    else toast('준비됐어요');
+    if (problem && problem.kind === 'credit') toast(problem.title);   // 키는 맞지만 한도를 다 쓴 상태
+    else toast(first ? '준비됐어요' : `${name} 키를 저장했어요`);
   }
 
   /* ===== 16. 화면 높이 맞추기 (키보드가 올라올 때) ===== */
@@ -1010,7 +1264,6 @@
       saveSettings();
       $('hello').textContent = hello();
     });
-    $('btnKeyChange').addEventListener('click', () => showWelcome(true));
     $('btnWipe').addEventListener('click', async () => {
       if (!confirm('이 기기에 저장된 모든 대화를 지울까요? 되돌릴 수 없어요.')) return;
       stopStream();
@@ -1030,7 +1283,7 @@
     $('btnInstallNow').addEventListener('click', installNow);
     $('btnInstallNow2').addEventListener('click', installNow);
     $('btnExternal').addEventListener('click', openExternal);
-    $('btnSkipInstall').addEventListener('click', () => { skipInstall = true; showWelcome(false); });
+    $('btnSkipInstall').addEventListener('click', () => { skipInstall = true; showWelcome(null); });
 
     // 키 입력
     $('btnStart').addEventListener('click', submitKey);
@@ -1059,6 +1312,12 @@
 
   /* ===== 18. 시작 ===== */
   async function init() {
+    // 화면(index.html)과 코드(app.js)의 버전이 다르면 업데이트가 일부만 받아진 것이므로, 한 번 새로 받아 옵니다.
+    if (document.documentElement.dataset.app !== APP_VERSION) {
+      let retried = true;
+      try { retried = !!sessionStorage.getItem('fa.reloaded'); sessionStorage.setItem('fa.reloaded', '1'); } catch { /* 저장 불가 */ }
+      if (!retried) { location.reload(); return; }
+    }
     document.querySelectorAll('[data-icon]').forEach((el) => el.prepend(icon(el.dataset.icon)));
     if (history.state?.layer) history.replaceState(null, '');
     applyLook();
@@ -1080,7 +1339,7 @@
     renderList();
     renderChat();
 
-    if (!settings.apiKey) showWelcome(false);
+    if (!hasAnyKey()) showWelcome(null);
     else maybeTip();
 
     try { navigator.storage?.persist?.(); } catch { /* 지원 안 함 */ }

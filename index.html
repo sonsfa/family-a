@@ -1,15 +1,15 @@
 <!doctype html>
-<html lang="ko" data-font="normal">
+<html lang="ko" data-font="normal" data-app="1.1.0">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
 <!--
   보안 정책(CSP): 이 앱은 사용 키를 기기에 저장하므로,
   - 스크립트는 이 폴더의 파일만 실행하고
-  - 네트워크 호출은 Claude API 한 곳으로만 나가게 막아 둡니다.
+  - 네트워크 호출은 Claude API와 ChatGPT(OpenAI) API 두 곳으로만 나가게 막아 둡니다.
   외부 스크립트나 다른 서버 호출을 추가하려면 이 줄을 같이 고쳐야 합니다.
 -->
-<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data: blob:; connect-src 'self' https://api.anthropic.com; object-src 'none'; base-uri 'none'; form-action 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data: blob:; connect-src 'self' https://api.anthropic.com https://api.openai.com; object-src 'none'; base-uri 'none'; form-action 'none'">
 <meta name="referrer" content="no-referrer">
 <title>우리집 AI</title>
 <meta name="description" content="가족끼리 쓰는 AI 채팅">
@@ -98,14 +98,15 @@
 
       <div id="wKey" class="step">
         <h2 id="wKeyTitle">받은 키를 붙여넣으세요</h2>
+        <p id="wKeyNote" class="note">Claude 키와 ChatGPT 키 모두 쓸 수 있어요. 하나만 넣고 시작한 뒤, 다른 키는 설정에서 추가하면 돼요.</p>
         <div class="key-row">
-          <input id="keyInput" class="field mono" type="password" aria-labelledby="wKeyTitle" placeholder="sk-ant-…" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" data-1p-ignore data-lpignore="true">
+          <input id="keyInput" class="field mono" type="password" aria-labelledby="wKeyTitle" placeholder="sk-…" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" data-1p-ignore data-lpignore="true">
           <button id="btnPaste" class="btn ghost" type="button">붙여넣기</button>
         </div>
         <p id="keyErr" class="err-text" role="alert" hidden></p>
         <button id="btnStart" class="btn wide" type="button">시작하기</button>
         <button id="btnKeyCancel" class="link-btn center" type="button" hidden>취소</button>
-        <p class="hint">키와 대화 기록은 이 기기에만 저장돼요. 보낸 질문과 사진은 답변을 받기 위해 Anthropic의 AI로 전송돼요.</p>
+        <p class="hint">키와 대화 기록은 이 기기에만 저장돼요. 보낸 질문과 사진은 답변을 받기 위해, 고른 답변 방식의 회사(Anthropic 또는 OpenAI)로 전송돼요.</p>
       </div>
     </div>
   </section>
@@ -144,14 +145,15 @@
 
     <section class="set">
       <h3>이번 달 사용량</h3>
-      <p id="usage" class="usage"></p>
+      <div id="usage"></div>
       <p class="hint">이 기기에서 쓴 양만 계산한 추정치예요.</p>
     </section>
 
     <section class="set">
       <h3>사용 키</h3>
-      <p id="keyMask" class="mono key-mask"></p>
-      <button id="btnKeyChange" class="btn ghost" type="button">키 바꾸기</button>
+      <div id="keyList"></div>
+      <!-- 업데이트 도중 v1.0.0 코드와 섞여 열려도 멈추지 않게 남겨 둔 자리입니다. 화면에는 보이지 않습니다. -->
+      <button id="btnKeyChange" type="button" hidden></button>
     </section>
 
     <section class="set">
